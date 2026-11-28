@@ -119,8 +119,8 @@ static void *vsync_loop(void *param)
     char vdata[MAX_DATA];
     //Number of physical displays
     //We poll on all the nodes.
-    int num_displays = HWC_NUM_DISPLAY_TYPES - 1;
-    struct pollfd pfd[num_displays][num_events];
+    const int num_displays = HWC_NUM_DISPLAY_TYPES - 1;
+    struct pollfd pfd[num_displays * num_events];
 
     char property[PROPERTY_VALUE_MAX];
     if(property_get("debug.hwc.fakevsync", property, NULL) > 0) {
@@ -141,9 +141,10 @@ static void *vsync_loop(void *param)
 
             ALOGI("%s: Reading event %zu for dpy %d from %s", __FUNCTION__,
                     ev, dpy, node_path);
-            pfd[dpy][ev].fd = open(node_path, O_RDONLY);
+            struct pollfd& entry = pfd[dpy * num_events + ev];
+            entry.fd = open(node_path, O_RDONLY);
 
-            if (dpy == HWC_DISPLAY_PRIMARY && pfd[dpy][ev].fd < 0) {
+            if (dpy == HWC_DISPLAY_PRIMARY && entry.fd < 0) {
                 // Make sure fb device is opened before starting
                 // this thread so this never happens.
                 ALOGE ("%s:unable to open event node for dpy=%d event=%zu, %s",
@@ -156,21 +157,20 @@ static void *vsync_loop(void *param)
                 }
             }
 
-            pread(pfd[dpy][ev].fd, vdata , MAX_DATA, 0);
-            if (pfd[dpy][ev].fd >= 0)
-                pfd[dpy][ev].events = POLLPRI | POLLERR;
+            pread(entry.fd, vdata , MAX_DATA, 0);
+            entry.events = entry.fd >= 0 ? POLLPRI | POLLERR : 0;
         }
     }
 
     if (LIKELY(!ctx->vstate.fakevsync)) {
         do {
-            int err = poll(reinterpret_cast<struct pollfd *>(pfd),
-                           (int)(num_displays * num_events), -1);
+            int err = poll(pfd, ARRAY_LENGTH(pfd), -1);
             if(err > 0) {
                 for (int dpy = HWC_DISPLAY_PRIMARY; dpy < num_displays; dpy++) {
                     for(size_t ev = 0; ev < num_events; ev++) {
-                        if (pfd[dpy][ev].revents & POLLPRI) {
-                            ssize_t len = pread(pfd[dpy][ev].fd, vdata, MAX_DATA, 0);
+                        const struct pollfd& entry = pfd[dpy * num_events + ev];
+                        if (entry.revents & POLLPRI) {
+                            ssize_t len = pread(entry.fd, vdata, MAX_DATA, 0);
                             if (UNLIKELY(len < 0)) {
                                 // If the read was just interrupted - it is not
                                 // a fatal error. Just continue in this case
@@ -207,8 +207,9 @@ static void *vsync_loop(void *param)
 
     for (int dpy = HWC_DISPLAY_PRIMARY; dpy <= HWC_DISPLAY_EXTERNAL; dpy++ ) {
         for( size_t event = 0; event < num_events; event++) {
-            if(pfd[dpy][event].fd >= 0)
-                close (pfd[dpy][event].fd);
+            int fd = pfd[dpy * num_events + event].fd;
+            if (fd >= 0)
+                close(fd);
         }
     }
 
